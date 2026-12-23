@@ -680,7 +680,7 @@ M.open_note_session = Promise.async(
     local connection = server_job.ensure_server():await()
     local location = { directory = directory }
     if not session then
-      local request = { title = 'Neovim note', agent = connection.protocol == 'v2' and 'plan' or nil }
+      local request = { agent = connection.protocol == 'v2' and 'plan' or nil }
       session = assert(create_session(connection, location, request):await(), 'Failed to create note session')
       session.location = session.location or location
     end

@@ -252,10 +252,16 @@ local function observe(binding, directory, session)
       write_reply(binding.buf, binding.reply)
     end
     binding.unsubscribe = opened.observation:watch(
-      { 'messages', 'inbox', 'permissions', 'questions' },
+      { 'session', 'messages', 'inbox', 'permissions', 'questions' },
       function(observation, resource)
         if resource == 'messages' then
           update_reply(observation, binding)
+        elseif resource == 'session' then
+          local current = observation:read().session
+          if current then
+            binding.session = vim.deepcopy(current)
+          end
+          pcall(vim.cmd, 'redrawstatus')
         elseif resource == 'permissions' or resource == 'questions' then
           report_blocker(observation, binding)
         end

@@ -93,7 +93,7 @@ describe('OpenCode note API', function()
           return self.state
         end
         function obs:watch(resources, changed)
-          assert.same({ 'messages', 'inbox', 'permissions', 'questions' }, resources)
+          assert.same({ 'session', 'messages', 'inbox', 'permissions', 'questions' }, resources)
           self.changed = changed
           return function() end
         end
@@ -152,7 +152,7 @@ describe('OpenCode note API', function()
     assert.equals('⋮ ', gutter_marks()[1][4].sign_text)
     startup:resolve(connection)
     expect_submissions(1)
-    assert.same({ title = 'Neovim note', agent = 'plan' }, creations[1].input)
+    assert.same({ agent = 'plan' }, creations[1].input)
     assert.same({ directory = '/notes' }, creations[1].location)
     assert.same({ text = prompt, context = {}, files = {}, agents = {} }, submissions[1].input)
 
