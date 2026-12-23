@@ -26,11 +26,17 @@ describe('OpenCode note API', function()
     return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   end
 
-  local function emit_reply(id, text)
+  local function gutter_marks()
+    local namespace = vim.api.nvim_get_namespaces()['opencode.note.gutter']
+    return vim.api.nvim_buf_get_extmarks(vim.api.nvim_win_get_buf(editor), namespace, 0, -1, { details = true })
+  end
+
+  local function emit_reply(id, text, input_id)
     local obs = observations[id]
-    obs.state.entry_order = { 'user', 'assistant' }
+    input_id = input_id or obs.input_id or 'user'
+    obs.state.entry_order = { input_id, 'assistant' }
     obs.state.entries_by_id = {
-      user = { kind = 'user', content = { { kind = 'text', text = 'private user text' } } },
+      [input_id] = { kind = 'user', content = { { kind = 'text', text = 'private user text' } } },
       assistant = {
         kind = 'assistant',
         content = {
@@ -91,7 +97,9 @@ describe('OpenCode note API', function()
           self.changed = changed
           return function() end
         end
-        function obs:submit(input)
+        function obs:submit(input, _, on_input_id)
+          self.input_id = 'input-' .. (#submissions + 1)
+          on_input_id(self.input_id)
           local completion = Promise.new()
           submissions[#submissions + 1] = { session = session.id, input = input, completion = completion }
           return Promise.new():resolve({ completion = completion })
@@ -141,13 +149,17 @@ describe('OpenCode note API', function()
     assert.equals(editor, vim.api.nvim_get_current_win())
     assert.is_not_nil(reply_window())
     assert.same({}, creations)
+    assert.equals('⋮ ', gutter_marks()[1][4].sign_text)
     startup:resolve(connection)
     expect_submissions(1)
     assert.same({ title = 'Neovim note', agent = 'plan' }, creations[1].input)
     assert.same({ directory = '/notes' }, creations[1].location)
     assert.same({ text = prompt, context = {}, files = {}, agents = {} }, submissions[1].input)
 
+    emit_reply('ses-1', '')
+    assert.is_not_nil(gutter_marks()[1])
     emit_reply('ses-1', 'Part')
+    assert.same({}, gutter_marks())
     assert.same({ 'Part' }, reply_text())
     assert.is_false(note.toggle(target))
     emit_reply('ses-1', 'Partial\nreply')
@@ -159,12 +171,26 @@ describe('OpenCode note API', function()
     assert.is_true(note.toggle(target))
     assert.same({ 'Partial', 'reply' }, reply_text())
 
+    local previous_input = observations['ses-1'].input_id
     local next_prompt = send('Follow up')
     expect_submissions(2)
     assert.equals('ses-1', submissions[2].session)
     assert.equals(1, #creations)
+    emit_reply('ses-1', 'Partial\nreply', previous_input)
+    assert.is_not_nil(gutter_marks()[1])
     finish(2)
     next_prompt:wait()
+    assert.same({}, gutter_marks())
+  end)
+
+  it('clears the gutter if session startup fails', function()
+    local sent = send('Start a session')
+    assert.is_not_nil(gutter_marks()[1])
+    startup:reject('startup failed')
+    assert.has_error(function()
+      sent:wait()
+    end, 'startup failed')
+    assert.same({}, gutter_marks())
   end)
 
   it('keeps note keys and directories separate during concurrent requests', function()
@@ -258,6 +284,7 @@ describe('OpenCode note API', function()
     assert.has_error(function()
       first:wait()
     end, 'Note prompt interrupted')
+    assert.equals(1, #gutter_marks())
     assert.has_error(function()
       send('Too early'):wait()
     end, 'This OpenCode note already has a prompt in progress')

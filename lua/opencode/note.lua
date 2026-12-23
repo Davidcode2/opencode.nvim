@@ -25,12 +25,57 @@ local M = {}
 ---@field reply string
 ---@field blocked? string
 ---@field pending? boolean
+---@field input_id? string
+---@field stop_pulse? fun()
 
 ---@type table<string, table<string, OpencodeNoteBinding>>
 local bindings = {}
 
 ---@type table<integer, {win: integer, buf: integer}>
 local panes = {}
+
+local gutter = vim.api.nvim_create_namespace('opencode.note.gutter')
+
+---@param buf integer
+---@param row integer
+---@return fun()
+local function pulse_gutter(buf, row)
+  local api = vim.api
+  local sign = { sign_text = '⋮', sign_hl_group = 'Comment' }
+  ---@type integer?
+  local mark = api.nvim_buf_set_extmark(buf, gutter, row, 0, sign)
+
+  local function pulse()
+    if not mark or not api.nvim_buf_is_loaded(buf) then
+      return
+    end
+    local position = api.nvim_buf_get_extmark_by_id(buf, gutter, mark, {})
+    if #position == 0 then
+      return
+    end
+    sign.id = mark
+    sign.sign_hl_group = sign.sign_hl_group == 'Comment' and 'Normal' or 'Comment'
+    api.nvim_buf_set_extmark(buf, gutter, position[1], position[2], sign)
+    vim.defer_fn(pulse, 700)
+  end
+
+  vim.defer_fn(pulse, 700)
+  return function()
+    if mark and api.nvim_buf_is_valid(buf) then
+      api.nvim_buf_del_extmark(buf, gutter, mark)
+    end
+    mark = nil
+  end
+end
+
+---@param binding OpencodeNoteBinding
+local function stop_waiting(binding)
+  binding.input_id = nil
+  if binding.stop_pulse then
+    binding.stop_pulse()
+    binding.stop_pulse = nil
+  end
+end
 
 ---@param opts OpencodeNoteTarget
 ---@return string
@@ -82,7 +127,9 @@ local function update_reply(observation, binding)
     return
   end
   local messages = {}
+  local after_input = false
   for _, id in ipairs(state.entry_order) do
+    after_input = after_input or id == binding.input_id
     local entry = state.entries_by_id[id]
     if entry and entry.kind == 'assistant' then
       local text = {}
@@ -94,6 +141,9 @@ local function update_reply(observation, binding)
       local reply = table.concat(text)
       if reply ~= '' then
         messages[#messages + 1] = reply
+        if after_input and binding.input_id and reply:match('%S') then
+          stop_waiting(binding)
+        end
       end
     end
   end
@@ -248,13 +298,21 @@ local submit = Promise.async(
     assert(allowed, reason or 'Prompt denied by prompt_guard')
     local binding, directory = binding_for(opts)
     assert(not binding.pending and not binding.interrupting, 'This OpenCode note already has a prompt in progress')
+    local buf = vim.api.nvim_get_current_buf()
+    local row = assert(vim.api.nvim_win_get_cursor(0)[1]) - 1
     show(binding, false)
     binding.pending = true
     local ok, completion = pcall(function()
+      binding.stop_pulse = pulse_gutter(buf, row)
       local opened = observe(binding, directory, binding.session)
       binding.running = opened.observation
-      return messaging.send_note_prompt(opened, prompt):await()
+      return messaging
+        .send_note_prompt(opened, prompt, function(id)
+          binding.input_id = id
+        end)
+        :await()
     end)
+    stop_waiting(binding)
     binding.running = nil
     binding.pending = false
     if not ok then

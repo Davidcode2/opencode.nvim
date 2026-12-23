@@ -294,17 +294,18 @@ end)
 ---Resolves on completion; rejects if submission or execution fails.
 ---@param note OpencodeNoteSession
 ---@param prompt string
+---@param on_input_id? fun(id: string)
 ---@return Promise<OpencodeSubmissionCompletion>
-M.send_note_prompt = Promise.async(function(note, prompt)
+M.send_note_prompt = Promise.async(function(note, prompt, on_input_id)
   local observation = note.observation
   local input = { text = prompt, context = {}, files = {}, agents = {} }
   local request
   if note.connection.protocol == 'v1' then
     ---@cast observation OpencodeV1Observation
-    request = observation:submit(vim.tbl_extend('force', input, { agent = 'plan' }))
+    request = observation:submit(vim.tbl_extend('force', input, { agent = 'plan' }), nil, on_input_id)
   else
     ---@cast observation OpencodeV2Observation
-    request = observation:submit(input)
+    request = observation:submit(input, nil, on_input_id)
   end
   local submission = request:await()
   local result = submission.completion:await()
