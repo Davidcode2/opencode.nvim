@@ -4,6 +4,7 @@ local server_job = require('opencode.server_job')
 
 describe('OpenCode note API', function()
   local note, original_ensure, original_notify, editor, creations, submissions, observations, startup, connection
+  local notifications, interrupts
   local target = { key = '/notes/idea.md', directory = '/notes' }
 
   local function send(prompt, opts)
@@ -39,7 +40,7 @@ describe('OpenCode note API', function()
         },
       },
     }
-    obs.changed(obs)
+    obs.changed(obs, 'messages')
   end
 
   local function expect_submissions(count)
@@ -55,7 +56,10 @@ describe('OpenCode note API', function()
   before_each(function()
     original_ensure = server_job.ensure_server
     original_notify = vim.notify
-    vim.notify = function() end
+    notifications, interrupts = {}, {}
+    vim.notify = function(message)
+      notifications[#notifications + 1] = message
+    end
     package.loaded['opencode.note'] = nil
     note = require('opencode.note')
     editor = vim.api.nvim_get_current_win()
@@ -71,13 +75,19 @@ describe('OpenCode note API', function()
     function connection:observe(session)
       if not observations[session.id] then
         local obs = {
-          state = { sync = { messages = { state = 'current' } }, entry_order = {}, entries_by_id = {} },
+          state = {
+            sync = { messages = { state = 'current' } },
+            entry_order = {},
+            entries_by_id = {},
+            permission_requests_by_id = {},
+            question_requests_by_id = {},
+          },
         }
         function obs:read()
           return self.state
         end
         function obs:watch(resources, changed)
-          assert.same({ 'messages' }, resources)
+          assert.same({ 'messages', 'permissions', 'questions' }, resources)
           self.changed = changed
           return function() end
         end
@@ -85,6 +95,11 @@ describe('OpenCode note API', function()
           local completion = Promise.new()
           submissions[#submissions + 1] = { session = session.id, input = input, completion = completion }
           return Promise.new():resolve({ completion = completion })
+        end
+        function obs:interrupt()
+          local result = Promise.new()
+          interrupts[#interrupts + 1] = { session = session.id, result = result }
+          return result
         end
         observations[session.id] = obs
       end
@@ -116,6 +131,7 @@ describe('OpenCode note API', function()
     assert.is_false(note.toggle(target))
     assert.equals(editor, vim.api.nvim_get_current_win())
     assert.is_nil(reply_window())
+    assert.is_false(note.cancel(target):wait())
     assert.same({}, creations)
   end)
 
@@ -170,5 +186,61 @@ describe('OpenCode note API', function()
     assert.is_true(note.toggle(target))
     assert.same({ 'First reply' }, reply_text())
     assert.equals(editor, vim.api.nvim_get_current_win())
+  end)
+
+  it('notifies for pending interactions even while hidden without changing the reply', function()
+    local sent = send('Need a decision')
+    startup:resolve(connection)
+    expect_submissions(1)
+    emit_reply('ses-1', 'Before the question')
+    assert.is_false(note.toggle(target))
+
+    local observation = observations['ses-1']
+    observation.state.question_requests_by_id.form = { status = 'pending' }
+    observation.changed(observation, 'questions')
+    observation.changed(observation, 'questions')
+    observation.state.question_requests_by_id.form.status = 'answered'
+    observation.changed(observation, 'questions')
+    observation.state.permission_requests_by_id.permission = { status = 'pending' }
+    observation.changed(observation, 'permissions')
+    assert.same({
+      'OpenCode note (idea.md): waiting for a question to be answered',
+      'OpenCode note (idea.md): waiting for permission',
+    }, notifications)
+    assert.is_nil(reply_window())
+    assert.is_false(sent:is_resolved())
+    assert.is_true(note.toggle(target))
+    assert.same({ 'Before the question' }, reply_text())
+    finish(1)
+    sent:wait()
+  end)
+
+  it('interrupts only the requested note from the source window', function()
+    local first = send('First')
+    local second = send('Second', { key = 'another-note', directory = '/notes' })
+    startup:resolve(connection)
+    expect_submissions(2)
+    assert.is_false(note.cancel({ key = target.key, directory = '/elsewhere' }):wait())
+
+    local cancelled = note.cancel(target)
+    local repeated = note.cancel(target)
+    assert.equals(1, #interrupts)
+    assert.equals(submissions[1].session, interrupts[1].session)
+    submissions[1].completion:resolve({ kind = 'session_idle', outcome = 'interrupted' })
+    assert.has_error(function()
+      first:wait()
+    end, 'Note prompt interrupted')
+    assert.has_error(function()
+      send('Too early'):wait()
+    end, 'This OpenCode note already has a prompt in progress')
+    interrupts[1].result:resolve(true)
+    assert.is_true(cancelled:wait())
+    assert.is_true(repeated:wait())
+    assert.is_false(note.cancel(target):wait())
+    assert.is_false(second:is_resolved())
+    assert.equals(editor, vim.api.nvim_get_current_win())
+    assert.same({ '' }, reply_text())
+    finish(2)
+    second:wait()
   end)
 end)

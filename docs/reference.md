@@ -145,7 +145,10 @@ keymaps capture the range for you. See [Context](context.md#add-a-selection).
 
 ### Note prompts
 
-Use the opt-in note API from a mapping that supplies the text to send:
+Use the opt-in note API from a mapping that supplies the text to send. Call
+`require('opencode').setup(opts)` as usual to apply plugin settings. The note
+API connects to the server on the first send; toggling the split needs no
+connection.
 
 ```lua
 local note = require('opencode.note')
@@ -164,6 +167,12 @@ The read-only split streams assistant text without taking focus from the note.
 Hiding it leaves the request running and keeps the reply history. `toggle`
 returns whether the split is visible; `send` returns a Promise that resolves on
 completion and rejects on failure. Only one request per note can be in flight.
+
+Pending permissions and questions produce a notification, even with the split
+hidden. You can answer in the regular OpenCode session UI, or map
+`note.cancel(target)` in the source note to interrupt the run without opening or
+focusing a split. The cancellation Promise resolves to `false` if there is no
+run to interrupt. The note API never approves or answers a request on its own.
 
 ## Debugging
 

@@ -1,5 +1,6 @@
 local config = require('opencode.config')
 local messaging = require('opencode.services.messaging')
+local program_status = require('opencode.services.program_status')
 local Promise = require('opencode.promise')
 local session_runtime = require('opencode.services.session_runtime')
 local util = require('opencode.util')
@@ -16,9 +17,13 @@ local M = {}
 ---@class OpencodeNoteBinding
 ---@field session? OpencodeSession
 ---@field observation? OpencodeObservation
+---@field running? OpencodeObservation
+---@field interrupting? Promise<boolean>
 ---@field unsubscribe? fun()
 ---@field buf? integer
+---@field label string
 ---@field reply string
+---@field blocked? string
 ---@field pending? boolean
 
 ---@type table<string, table<string, OpencodeNoteBinding>>
@@ -28,11 +33,17 @@ local bindings = {}
 local panes = {}
 
 ---@param opts OpencodeNoteTarget
----@return OpencodeNoteBinding, string
-local function binding_for(opts)
+---@return string
+local function target_directory(opts)
   assert(opts.key ~= '', 'OpenCode note key cannot be empty')
   assert(opts.directory ~= '', 'OpenCode note directory cannot be empty')
-  local directory = vim.fs.normalize(vim.fn.fnamemodify(opts.directory, ':p'))
+  return vim.fs.normalize(vim.fn.fnamemodify(opts.directory, ':p'))
+end
+
+---@param opts OpencodeNoteTarget
+---@return OpencodeNoteBinding, string
+local function binding_for(opts)
+  local directory = target_directory(opts)
   local notes = bindings[directory]
   if not notes then
     notes = {}
@@ -40,7 +51,7 @@ local function binding_for(opts)
   end
   local binding = notes[opts.key]
   if not binding then
-    binding = { reply = '' }
+    binding = { label = vim.fs.basename(opts.key), reply = '' }
     notes[opts.key] = binding
   end
   return binding, directory
@@ -145,6 +156,18 @@ function M.toggle(opts)
   return show(binding, true)
 end
 
+---@param observation OpencodeObservation
+---@param binding OpencodeNoteBinding
+local function report_blocker(observation, binding)
+  local previous = binding.blocked
+  local blocked = program_status.blocked_kind(observation:read())
+  binding.blocked = blocked
+  if blocked and blocked ~= previous then
+    local action = blocked == 'permission' and 'waiting for permission' or 'waiting for a question to be answered'
+    vim.notify(('OpenCode note (%s): %s'):format(binding.label, action), vim.log.levels.WARN)
+  end
+end
+
 ---@param binding OpencodeNoteBinding
 ---@param directory string
 ---@return OpencodeNoteSession
@@ -155,11 +178,19 @@ local function observe(binding, directory)
     if binding.unsubscribe then
       binding.unsubscribe()
     end
-    binding.unsubscribe = opened.observation:watch({ 'messages' }, function(observation)
-      update_reply(observation, binding)
-    end)
+    binding.unsubscribe = opened.observation:watch(
+      { 'messages', 'permissions', 'questions' },
+      function(observation, resource)
+        if resource == 'messages' then
+          update_reply(observation, binding)
+        else
+          report_blocker(observation, binding)
+        end
+      end
+    )
     binding.observation = opened.observation
     update_reply(opened.observation, binding)
+    report_blocker(opened.observation, binding)
   end
   return opened
 end
@@ -173,12 +204,15 @@ local submit = Promise.async(
     local allowed, reason = util.check_prompt_allowed(config.prompt_guard, {})
     assert(allowed, reason or 'Prompt denied by prompt_guard')
     local binding, directory = binding_for(opts)
-    assert(not binding.pending, 'This OpenCode note already has a prompt in progress')
+    assert(not binding.pending and not binding.interrupting, 'This OpenCode note already has a prompt in progress')
     show(binding, false)
     binding.pending = true
     local ok, completion = pcall(function()
-      return messaging.send_note_prompt(observe(binding, directory), prompt):await()
+      local opened = observe(binding, directory)
+      binding.running = opened.observation
+      return messaging.send_note_prompt(opened, prompt):await()
     end)
+    binding.running = nil
     binding.pending = false
     if not ok then
       error(completion, 0)
@@ -188,15 +222,44 @@ local submit = Promise.async(
   end
 )
 
+local function notify_failure(err)
+  vim.notify('OpenCode note: ' .. (type(err) == 'string' and err or vim.inspect(err)), vim.log.levels.ERROR)
+end
+
 ---Send literal text to the note's session, opening its reply split without taking focus.
 ---One prompt can be in flight per note. The Promise rejects on invalid input or failure.
 ---@param opts OpencodeNotePrompt
 ---@return Promise<OpencodeSubmissionCompletion>
 function M.send(opts)
   local result = submit(opts)
-  result:catch(function(err)
-    vim.notify('OpenCode note: ' .. (type(err) == 'string' and err or vim.inspect(err)), vim.log.levels.ERROR)
-  end)
+  result:catch(notify_failure)
+  return result
+end
+
+---Interrupt the exact session used by an in-flight note prompt.
+---Resolves to false if there is no such run to interrupt. Does not open a split.
+---@param opts OpencodeNoteTarget
+---@return Promise<boolean>
+function M.cancel(opts)
+  local result = Promise.spawn(
+    ---@return boolean
+    function()
+      local notes = bindings[target_directory(opts)]
+      local binding = notes and notes[opts.key]
+      if not binding or not binding.running then
+        return false
+      end
+      local request = binding.interrupting
+      if not request then
+        request = binding.running:interrupt():finally(function()
+          binding.interrupting = nil
+        end)
+        binding.interrupting = request
+      end
+      return request:await()
+    end
+  )
+  result:catch(notify_failure)
   return result
 end
 

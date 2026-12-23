@@ -41,7 +41,7 @@ end
 
 ---@param observed OpencodeObservationState
 ---@return string?
-local function blocked_kind(observed)
+function M.blocked_kind(observed)
   if has_pending(observed.permission_requests_by_id) then
     return 'permission'
   end
@@ -105,7 +105,7 @@ local function update(id, watch)
     end
   end
 
-  local kind = not disconnected and blocked_kind(observed) or nil
+  local kind = not disconnected and M.blocked_kind(observed) or nil
   local record = {
     id = id,
     state = kind and 'blocked' or state,
