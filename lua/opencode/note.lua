@@ -156,6 +156,23 @@ function M.toggle(opts)
   return show(binding, true)
 end
 
+---Show the note's reply split without taking focus or starting a session.
+---@param opts OpencodeNoteTarget
+function M.show(opts)
+  local binding = binding_for(opts)
+  show(binding, false)
+end
+
+---Return the session bound to the note without opening it.
+---@param opts OpencodeNoteTarget
+---@return OpencodeSession?
+function M.session(opts)
+  local notes = bindings[target_directory(opts)]
+  local binding = notes and notes[opts.key]
+  local session = binding and binding.session
+  return session and vim.deepcopy(session)
+end
+
 ---@param observation OpencodeObservation
 ---@param binding OpencodeNoteBinding
 local function report_blocker(observation, binding)
@@ -170,13 +187,19 @@ end
 
 ---@param binding OpencodeNoteBinding
 ---@param directory string
+---@param session? OpencodeSession
 ---@return OpencodeNoteSession
-local function observe(binding, directory)
-  local opened = session_runtime.open_note_session(directory, binding.session):await()
+local function observe(binding, directory, session)
+  local opened = session_runtime.open_note_session(directory, session):await()
   binding.session = opened.session
   if opened.observation ~= binding.observation then
     if binding.unsubscribe then
       binding.unsubscribe()
+    end
+    binding.blocked = nil
+    binding.reply = ''
+    if binding.buf and vim.api.nvim_buf_is_valid(binding.buf) then
+      write_reply(binding.buf, binding.reply)
     end
     binding.unsubscribe = opened.observation:watch(
       { 'messages', 'permissions', 'questions' },
@@ -195,6 +218,26 @@ local function observe(binding, directory)
   return opened
 end
 
+---Resolve and adopt an existing session without sending a prompt or opening a split.
+---A local prompt and a session change cannot overlap on the same note.
+---@type fun(opts: OpencodeNoteTarget, choose: fun(): OpencodeSession): Promise<OpencodeSession>
+M.select = Promise.async(
+  ---@return OpencodeSession
+  function(opts, choose)
+    local binding, directory = binding_for(opts)
+    assert(not binding.pending and not binding.interrupting, 'This OpenCode note is busy')
+    binding.pending = true
+    local ok, opened = pcall(function()
+      return observe(binding, directory, choose())
+    end)
+    binding.pending = false
+    if not ok then
+      error(opened, 0)
+    end
+    return opened.session
+  end
+)
+
 ---@type fun(opts: OpencodeNotePrompt): Promise<OpencodeSubmissionCompletion>
 local submit = Promise.async(
   ---@return OpencodeSubmissionCompletion
@@ -208,7 +251,7 @@ local submit = Promise.async(
     show(binding, false)
     binding.pending = true
     local ok, completion = pcall(function()
-      local opened = observe(binding, directory)
+      local opened = observe(binding, directory, binding.session)
       binding.running = opened.observation
       return messaging.send_note_prompt(opened, prompt):await()
     end)
