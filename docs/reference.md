@@ -143,6 +143,28 @@ Visual-selection commands accept an Ex range. Lua callers can supply
 (1-based lines). `opts.open_input` defaults to `true`. Configured visual
 keymaps capture the range for you. See [Context](context.md#add-a-selection).
 
+### Note prompts
+
+Use the opt-in note API from a mapping that supplies the text to send:
+
+```lua
+local note = require('opencode.note')
+local target = { key = '/path/to/vault/ideas.md', directory = '/path/to/vault' }
+note.send(vim.tbl_extend('force', target, { prompt = 'Help me develop this idea.' }))
+-- Use the same key and directory in the toggle mapping:
+note.toggle(target)
+```
+
+Each key and directory pair gets a separate `plan` session, created on first
+send and reused for the lifetime of this Neovim instance. The key stays local.
+The plugin sends the supplied text verbatim, without expanding mentions or
+attaching the current buffer, diagnostics, selection, or other editor context.
+
+The read-only split streams assistant text without taking focus from the note.
+Hiding it leaves the request running and keeps the reply history. `toggle`
+returns whether the split is visible; `send` returns a Promise that resolves on
+completion and rejects on failure. Only one request per note can be in flight.
+
 ## Debugging
 
 | Command | Lua call | Purpose |

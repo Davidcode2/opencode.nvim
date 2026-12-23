@@ -666,6 +666,31 @@ M.create_detached_session = Promise.async(function(title_or_opts, draft)
   return { session = session, connection = connection, observation = observation, selection = selected }
 end)
 
+---Create a note session using the plan agent, or reconnect to that exact session.
+---Rejects if the server or session cannot be opened; does not activate a panel tab.
+---@class OpencodeNoteSession
+---@field session OpencodeSession
+---@field observation OpencodeV1Observation|OpencodeV2Observation
+---@field connection OpencodeServer
+
+---@type fun(directory: string, session?: OpencodeSession): Promise<OpencodeNoteSession>
+M.open_note_session = Promise.async(
+  ---@return OpencodeNoteSession
+  function(directory, session)
+    local connection = server_job.ensure_server():await()
+    local location = { directory = directory }
+    if not session then
+      local request = { title = 'Neovim note', agent = connection.protocol == 'v2' and 'plan' or nil }
+      session = assert(create_session(connection, location, request):await(), 'Failed to create note session')
+      session.location = session.location or location
+    end
+    ---@cast session OpencodeSession
+    local observation = connection:observe(session)
+    ---@cast observation OpencodeV1Observation|OpencodeV2Observation
+    return { session = session, observation = observation, connection = connection }
+  end
+)
+
 ---@param entry OpencodeDraftCreation
 local function release_draft_observation(entry)
   local unsubscribe = entry.unsubscribe

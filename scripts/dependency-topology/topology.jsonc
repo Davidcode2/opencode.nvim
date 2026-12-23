@@ -44,6 +44,7 @@
         "opencode.health",                 // :checkhealth entry
         "opencode.quick_chat",             // standalone quick-chat entry
         "opencode.quick_chat.*",
+        "opencode.note",                   // explicit note prompt and reply split
 
         // Handler shells — thin wrappers that define what each command does.
         // They call into Capabilities / Dispatch, never Infrastructure directly.

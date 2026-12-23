@@ -290,6 +290,30 @@ M.send_message = Promise.async(function(prompt, opts)
   return run_submission(M.capture_submission(opts), prompt)
 end)
 
+---Submit only the supplied text to an explicitly bound note session.
+---Resolves on completion; rejects if submission or execution fails.
+---@param note OpencodeNoteSession
+---@param prompt string
+---@return Promise<OpencodeSubmissionCompletion>
+M.send_note_prompt = Promise.async(function(note, prompt)
+  local observation = note.observation
+  local input = { text = prompt, context = {}, files = {}, agents = {} }
+  local request
+  if note.connection.protocol == 'v1' then
+    ---@cast observation OpencodeV1Observation
+    request = observation:submit(vim.tbl_extend('force', input, { agent = 'plan' }))
+  else
+    ---@cast observation OpencodeV2Observation
+    request = observation:submit(input)
+  end
+  local submission = request:await()
+  local result = submission.completion:await()
+  if result.kind == 'session_idle' and result.outcome ~= 'succeeded' then
+    error(result.error and result.error.message or ('Note prompt ' .. result.outcome), 0)
+  end
+  return result
+end)
+
 ---@param skill string|table Name or entry from the invocation target's catalog
 ---@param prompt? string User instructions; omitted or empty activates the skill directly
 --- Resolves after activation or prompt completion; rejects on catalog/activation failure.
