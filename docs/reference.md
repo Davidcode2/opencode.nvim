@@ -166,7 +166,8 @@ attaching the current buffer, diagnostics, selection, or other editor context.
 The read-only split streams assistant text without taking focus from the note.
 Hiding it leaves the request running and keeps the reply history. `toggle`
 returns whether the split is visible; `send` returns a Promise that resolves on
-completion and rejects on failure. Only one request per note can be in flight.
+completion and rejects on failure. Several prompts can be in flight on the same note;
+OpenCode queues them and delivers each when the active run allows.
 
 Pending permissions and questions produce a notification, even with the split
 hidden. You can answer in the regular OpenCode session UI, or map

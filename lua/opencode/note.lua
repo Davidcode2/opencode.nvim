@@ -14,9 +14,14 @@ local M = {}
 ---@class OpencodeNotePrompt: OpencodeNoteTarget
 ---@field prompt string
 
+---@class OpencodeNoteWait
+---@field input_id? string
+---@field stop_pulse? fun()
+
 ---@class OpencodeNoteBinding
 ---@field session? OpencodeSession
 ---@field observation? OpencodeObservation
+---@field opening? Promise<OpencodeNoteSession>
 ---@field running? OpencodeObservation
 ---@field interrupting? Promise<boolean>
 ---@field unsubscribe? fun()
@@ -25,8 +30,8 @@ local M = {}
 ---@field reply string
 ---@field blocked? string
 ---@field pending? boolean
----@field input_id? string
----@field stop_pulse? fun()
+---@field prompts integer
+---@field waiting OpencodeNoteWait[]
 
 ---@type table<string, table<string, OpencodeNoteBinding>>
 local bindings = {}
@@ -69,11 +74,18 @@ local function pulse_gutter(buf, row)
 end
 
 ---@param binding OpencodeNoteBinding
-local function stop_waiting(binding)
-  binding.input_id = nil
-  if binding.stop_pulse then
-    binding.stop_pulse()
-    binding.stop_pulse = nil
+---@param wait OpencodeNoteWait
+local function stop_waiting(binding, wait)
+  wait.input_id = nil
+  if wait.stop_pulse then
+    wait.stop_pulse()
+    wait.stop_pulse = nil
+  end
+  for index, entry in ipairs(binding.waiting) do
+    if entry == wait then
+      table.remove(binding.waiting, index)
+      break
+    end
   end
 end
 
@@ -96,7 +108,7 @@ local function binding_for(opts)
   end
   local binding = notes[opts.key]
   if not binding then
-    binding = { label = vim.fs.basename(opts.key), reply = '' }
+    binding = { label = vim.fs.basename(opts.key), reply = '', prompts = 0, waiting = {} }
     notes[opts.key] = binding
   end
   return binding, directory
@@ -126,10 +138,18 @@ local function update_reply(observation, binding)
   if state.sync.messages.state ~= 'current' then
     return
   end
+  local waiting = {}
+  for _, wait in ipairs(binding.waiting) do
+    if wait.input_id then
+      waiting[wait.input_id] = wait
+    end
+  end
+  local seen = {}
   local messages = {}
-  local after_input = false
   for _, id in ipairs(state.entry_order) do
-    after_input = after_input or id == binding.input_id
+    if waiting[id] and waiting[id].input_id then
+      seen[#seen + 1] = waiting[id]
+    end
     local entry = state.entries_by_id[id]
     if entry and entry.kind == 'assistant' then
       local text = {}
@@ -141,8 +161,8 @@ local function update_reply(observation, binding)
       local reply = table.concat(text)
       if reply ~= '' then
         messages[#messages + 1] = reply
-        if after_input and binding.input_id and reply:match('%S') then
-          stop_waiting(binding)
+        if reply:match('%S') and #seen > 0 then
+          stop_waiting(binding, table.remove(seen, 1))
         end
       end
     end
@@ -274,6 +294,30 @@ local function observe(binding, directory, session)
   return opened
 end
 
+---@param binding OpencodeNoteBinding
+---@param directory string
+---@param session? OpencodeSession
+---@return OpencodeNoteSession
+local function opened_session(binding, directory, session)
+  if binding.opening then
+    return binding.opening:await()
+  end
+  local opening = Promise.async(function()
+    return observe(binding, directory, session)
+  end)()
+  binding.opening = opening
+  local ok, opened = pcall(function()
+    return opening:await()
+  end)
+  if binding.opening == opening then
+    binding.opening = nil
+  end
+  if not ok then
+    error(opened, 0)
+  end
+  return opened
+end
+
 ---Resolve and adopt an existing session without sending a prompt or opening a split.
 ---A local prompt and a session change cannot overlap on the same note.
 ---@type fun(opts: OpencodeNoteTarget, choose: fun(): OpencodeSession): Promise<OpencodeSession>
@@ -281,7 +325,7 @@ M.select = Promise.async(
   ---@return OpencodeSession
   function(opts, choose)
     local binding, directory = binding_for(opts)
-    assert(not binding.pending and not binding.interrupting, 'This OpenCode note is busy')
+    assert(not binding.pending and not binding.interrupting and binding.prompts == 0, 'This OpenCode note is busy')
     binding.pending = true
     local ok, opened = pcall(function()
       return observe(binding, directory, choose())
@@ -307,10 +351,11 @@ local submit = Promise.async(
     local buf = vim.api.nvim_get_current_buf()
     local row = assert(vim.api.nvim_win_get_cursor(0)[1]) - 1
     show(binding, false)
-    binding.pending = true
+    local wait = { stop_pulse = pulse_gutter(buf, row) }
+    binding.waiting[#binding.waiting + 1] = wait
+    binding.prompts = binding.prompts + 1
     local ok, completion = pcall(function()
-      binding.stop_pulse = pulse_gutter(buf, row)
-      local opened = observe(binding, directory, binding.session)
+      local opened = opened_session(binding, directory, binding.session)
       binding.running = opened.observation
       for _ = 1, 150 do
         local sync = opened.observation:read().sync.inbox
@@ -321,13 +366,15 @@ local submit = Promise.async(
       end
       return messaging
         .send_note_prompt(opened, prompt, function(id)
-          binding.input_id = id
+          wait.input_id = id
         end)
         :await()
     end)
-    stop_waiting(binding)
-    binding.running = nil
-    binding.pending = false
+    stop_waiting(binding, wait)
+    binding.prompts = binding.prompts - 1
+    if binding.prompts == 0 then
+      binding.running = nil
+    end
     if not ok then
       error(completion, 0)
     end
@@ -341,7 +388,8 @@ local function notify_failure(err)
 end
 
 ---Send literal text to the note's session, opening its reply split without taking focus.
----One prompt can be in flight per note. The Promise rejects on invalid input or failure.
+---Several prompts can be in flight on the same note; OpenCode queues them. The Promise
+---rejects on invalid input or failure.
 ---@param opts OpencodeNotePrompt
 ---@return Promise<OpencodeSubmissionCompletion>
 function M.send(opts)
