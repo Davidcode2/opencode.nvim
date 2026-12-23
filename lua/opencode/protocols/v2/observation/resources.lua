@@ -29,7 +29,9 @@ local function apply_inbox(observation, items)
   local result = { items_by_id = {}, order = {} }
   for _, item in ipairs(items) do
     local terminal = observation._v2_inbox_terminal[item.id]
-    local mapped = normalize.mapped_inbox(item, terminal and terminal.status)
+    local native = vim.deepcopy(item)
+    native.timeCreated = native.timeCreated or (native.time and native.time.created)
+    local mapped = normalize.mapped_inbox(native, terminal and terminal.status)
     if mapped.session_id ~= state.session.id then
       boundary.fail('inbox snapshot contains another session')
     end

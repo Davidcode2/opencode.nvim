@@ -252,11 +252,11 @@ local function observe(binding, directory, session)
       write_reply(binding.buf, binding.reply)
     end
     binding.unsubscribe = opened.observation:watch(
-      { 'messages', 'permissions', 'questions' },
+      { 'messages', 'inbox', 'permissions', 'questions' },
       function(observation, resource)
         if resource == 'messages' then
           update_reply(observation, binding)
-        else
+        elseif resource == 'permissions' or resource == 'questions' then
           report_blocker(observation, binding)
         end
       end
@@ -306,6 +306,13 @@ local submit = Promise.async(
       binding.stop_pulse = pulse_gutter(buf, row)
       local opened = observe(binding, directory, binding.session)
       binding.running = opened.observation
+      for _ = 1, 150 do
+        local sync = opened.observation:read().sync.inbox
+        if sync == nil or sync.state == 'current' or sync.state == 'error' or sync.state == 'unsupported' then
+          break
+        end
+        Promise.delay(10):await()
+      end
       return messaging
         .send_note_prompt(opened, prompt, function(id)
           binding.input_id = id

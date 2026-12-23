@@ -82,7 +82,7 @@ describe('OpenCode note API', function()
       if not observations[session.id] then
         local obs = {
           state = {
-            sync = { messages = { state = 'current' } },
+            sync = { messages = { state = 'current' }, inbox = { state = 'current' } },
             entry_order = {},
             entries_by_id = {},
             permission_requests_by_id = {},
@@ -93,7 +93,7 @@ describe('OpenCode note API', function()
           return self.state
         end
         function obs:watch(resources, changed)
-          assert.same({ 'messages', 'permissions', 'questions' }, resources)
+          assert.same({ 'messages', 'inbox', 'permissions', 'questions' }, resources)
           self.changed = changed
           return function() end
         end

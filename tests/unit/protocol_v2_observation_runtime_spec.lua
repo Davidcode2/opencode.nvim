@@ -871,6 +871,34 @@ describe('V2 protocol Observation runtime', function()
     stop()
   end)
 
+  it('loads synthetic inbox snapshots with the server item timestamp', function()
+    local value = connection()
+    local inbox_page = Promise.new()
+    install_operations(value, {
+      list_inbox = function()
+        return inbox_page
+      end,
+    })
+    local observed = value:observe({ id = 'ses-main' })
+    local stop = observed:watch({ 'inbox' }, function() end)
+    inbox_page:resolve({
+      {
+        id = 'fork-notice',
+        sessionID = 'ses-main',
+        type = 'synthetic',
+        time = { created = 10 },
+        delivery = 'steer',
+        payload = { text = 'fork notice' },
+      },
+    })
+    flush(function()
+      return observed:read().inbox.items_by_id['fork-notice'] ~= nil
+    end)
+    assert.equals('synthetic', observed:read().inbox.items_by_id['fork-notice'].kind)
+    assert.equals('current', observed:read().sync.inbox.state)
+    stop()
+  end)
+
   it('maps optional permission metadata from snapshots and events without inventing missing previews', function()
     local value = connection()
     local native = {
